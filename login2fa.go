@@ -75,16 +75,31 @@ func (s *Service) totpEnabled(ctx context.Context, userID string) bool {
 }
 
 type loginChallenge struct {
-	UserID  string `json:"uid"`
-	Purpose string `json:"p"`
-	Nonce   string `json:"n"`
-	Exp     int64  `json:"exp"`
+	UserID       string `json:"uid"`
+	Purpose      string `json:"p"`
+	Nonce        string `json:"n"`
+	Exp          int64  `json:"exp"`
+	SessionEpoch int64  `json:"session_epoch,omitempty"`
 }
 
 // IssueLoginChallenge mints a signed, short-lived challenge for a user who has
 // passed their password but still owes a second factor. It is not a session.
 func (s *Service) IssueLoginChallenge(userID string) (string, error) {
-	c := loginChallenge{UserID: userID, Purpose: "login-2fa", Nonce: randomToken(), Exp: time.Now().Add(LoginChallengeTTL).Unix()}
+	return s.issueLoginChallenge(userID, nil)
+}
+
+func (s *Service) issueLoginChallenge(userID string, expected *int64) (string, error) {
+	var epoch int64
+	if expected != nil {
+		epoch = *expected
+	} else if s.driver() == "base" && s.k != nil {
+		var err error
+		epoch, err = s.sessionEpoch(context.Background(), userID)
+		if err != nil {
+			return "", err
+		}
+	}
+	c := loginChallenge{UserID: userID, Purpose: "login-2fa", Nonce: randomToken(), Exp: time.Now().Add(LoginChallengeTTL).Unix(), SessionEpoch: epoch}
 	body, err := json.Marshal(c)
 	if err != nil {
 		return "", err
@@ -95,27 +110,33 @@ func (s *Service) IssueLoginChallenge(userID string) (string, error) {
 
 // VerifyLoginChallenge validates a challenge and returns its user id.
 func (s *Service) VerifyLoginChallenge(token string) (string, error) {
-	userID, _, err := s.parseLoginChallenge(token)
-	return userID, err
+	c, err := s.parseLoginChallenge(token)
+	return c.UserID, err
 }
 
-func (s *Service) parseLoginChallenge(token string) (userID, nonce string, err error) {
+func (s *Service) parseLoginChallenge(token string) (loginChallenge, error) {
 	parts := strings.SplitN(token, ".", 2)
 	if len(parts) != 2 || !hmac.Equal([]byte(parts[1]), []byte(s.signChallenge(parts[0]))) {
-		return "", "", errors.New("invalid challenge")
+		return loginChallenge{}, errors.New("invalid challenge")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", "", errors.New("invalid challenge")
+		return loginChallenge{}, errors.New("invalid challenge")
 	}
 	var c loginChallenge
 	if json.Unmarshal(raw, &c) != nil || c.Purpose != "login-2fa" || c.UserID == "" {
-		return "", "", errors.New("invalid challenge")
+		return loginChallenge{}, errors.New("invalid challenge")
 	}
 	if time.Now().Unix() > c.Exp {
-		return "", "", errors.New("challenge expired")
+		return loginChallenge{}, errors.New("challenge expired")
 	}
-	return c.UserID, c.Nonce, nil
+	if s.driver() == "base" && s.k != nil {
+		epoch, err := s.sessionEpoch(context.Background(), c.UserID)
+		if err != nil || epoch != c.SessionEpoch {
+			return loginChallenge{}, errors.New("challenge invalidated")
+		}
+	}
+	return c, nil
 }
 
 // signChallenge uses a key derived from AUTH_SECRET, domain-separated so a
@@ -183,7 +204,8 @@ func (s *Service) handle2FAChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	userID, nonce, err := s.parseLoginChallenge(body.Challenge)
+	challenge, err := s.parseLoginChallenge(body.Challenge)
+	userID, nonce := challenge.UserID, challenge.Nonce
 	if err != nil || attempts.blocked(nonce) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "challenge invalid or expired; sign in again"})
 		return
@@ -195,7 +217,7 @@ func (s *Service) handle2FAChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attempts.consume(nonce)
-	s.completeLogin(w, ctx, userID)
+	s.completeLoginAt(w, ctx, userID, &challenge.SessionEpoch)
 }
 
 // CompleteLogin issues the session for a user who has passed every factor.
@@ -205,12 +227,17 @@ func (s *Service) CompleteLogin(w http.ResponseWriter, ctx context.Context, user
 }
 
 func (s *Service) completeLogin(w http.ResponseWriter, ctx context.Context, userID string) {
+	s.completeLoginAt(w, ctx, userID, nil)
+}
+
+func (s *Service) completeLoginAt(w http.ResponseWriter, ctx context.Context, userID string, sessionEpoch *int64) {
 	// Load the full identity so the session carries roles and permissions.
 	id, err := s.Guard("").Auth.ByID(ctx, userID)
 	if err != nil || id == nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "account unavailable"})
 		return
 	}
+	id.sessionVersion = sessionEpoch
 	token, err := s.IssueToken(*id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "login failed"})

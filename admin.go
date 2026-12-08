@@ -99,6 +99,7 @@ func (s *Service) mountAdminRoutes(rl *rateLimiter) {
 		ar.With(s.csrfGuard).Delete("/users/{id}", s.adminDeleteUser)
 		ar.With(s.csrfGuard).Post("/users/{id}/impersonate", sensitive(s.adminImpersonate))
 		ar.With(s.csrfGuard).Post("/users/{id}/reset-password", sensitive(s.adminResetPassword))
+		ar.With(s.csrfGuard).Post("/users/{id}/sign-out-everywhere", sensitive(s.adminSignOutEverywhere))
 		ar.With(s.csrfGuard).Post("/users/{id}/magic-link", sensitive(s.adminMagicLink))
 	})
 }
@@ -448,7 +449,10 @@ func (s *Service) txSetPasswordIfRoles(ctx context.Context, tx *sql.Tx, userID, 
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	if err != nil || n != 1 {
+		return false, err
+	}
+	return true, s.BumpSessionEpoch(ctx, tx, userID)
 }
 
 // emailTaken reports whether another account (not exceptID) already uses email
@@ -689,6 +693,12 @@ func (s *Service) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		if promoted || demoted {
 			// A change of administrator status voids outstanding recovery tokens.
 			if err := s.bumpPrivEpoch(ctx, tx, u.ID); err != nil {
+				return err
+			}
+		}
+		if (body.Roles != nil && strings.Join(roles, ",") != u.Roles) ||
+			(body.Permissions != nil && strings.Join(perms, ",") != u.Permissions) {
+			if err := s.BumpSessionEpoch(ctx, tx, u.ID); err != nil {
 				return err
 			}
 		}

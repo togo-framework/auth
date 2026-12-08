@@ -6,11 +6,12 @@ import "context"
 // k.Hooks.On(auth.EventLogin, 50, fn) to inject behavior — audit logging, welcome
 // mail, post-login/redirect decisions, etc. Listeners run in priority order.
 const (
-	EventRegistered      = "auth.registered"
-	EventLogin           = "auth.login"
-	EventLogout          = "auth.logout"
-	EventPasswordChanged = "auth.password_changed"
-	EventLoginFailed     = "auth.login_failed"
+	EventRegistered       = "auth.registered"
+	EventLogin            = "auth.login"
+	EventLogout           = "auth.logout"
+	EventLogoutEverywhere = "auth.logout_everywhere"
+	EventPasswordChanged  = "auth.password_changed"
+	EventLoginFailed      = "auth.login_failed"
 
 	// EventPasswordResetRequested carries {user_id, email, token, expires_at}.
 	// A mail/SMS/notifications listener delivers the reset link; the token is

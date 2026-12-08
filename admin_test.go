@@ -189,7 +189,7 @@ func TestAdminRoleIsCheckedAgainstTheDatabase(t *testing.T) {
 	if !jwtClaimsHaveAdmin(t, tok) {
 		t.Fatal("test setup: the token should still claim admin")
 	}
-	if code, _, _ := raw(t, w.srv, http.MethodGet, list, tok, nil); code != http.StatusForbidden {
+	if code, _, _ := raw(t, w.srv, http.MethodGet, list, tok, nil); code != http.StatusUnauthorized {
 		t.Fatalf("SECURITY: a demoted admin kept access via a stale token claim: %d", code)
 	}
 	if err := w.svc.SetRoles(context.Background(), second.ID, []string{"admin"}); err != nil {
@@ -432,6 +432,7 @@ func TestLastAdminCannotBeDeletedOrDemoted(t *testing.T) {
 	if code, _, _ := raw(t, w.srv, http.MethodPatch, base, w.adminTok, map[string]any{"roles": []string{"admin", "editor"}}); code != http.StatusOK {
 		t.Fatalf("keeping admin: %d", code)
 	}
+	w.adminTok = tokFor(t, w.svc, w.adminMail) // changing roles invalidated the old session
 	// "superadmin" is not "admin".
 	if _, err := w.svc.CreateUser(context.Background(), "sup@example.com", pw, []string{"superadmin"}); err != nil {
 		t.Fatal(err)
