@@ -258,13 +258,17 @@ func TestLifecycleActSessionDiesOnPromotion(t *testing.T) {
 	}
 }
 
-func TestLifecycleActSessionAllowedWithFlag(t *testing.T) {
+func TestLifecycleActSessionMustBeReissuedAfterPromotionWithFlag(t *testing.T) {
 	w := newReviewWorld(t)
 	t.Setenv("AUTH_ADMIN_CROSS_CONTROL", "true")
 	_, imp := impersonate(t, w, w.adminTok, w.userID)
 	_ = w.svc.SetRoles(context.Background(), w.userID, []string{"admin"})
-	if c := api(t, w, "GET", "/api/auth/me", imp, ""); c != 200 {
-		t.Errorf("flag on: impersonation of a now-admin => %d", c)
+	if c := api(t, w, "GET", "/api/auth/me", imp, ""); c != 401 {
+		t.Errorf("flag on: promotion must still revoke the old impersonation => %d", c)
+	}
+	_, fresh := impersonate(t, w, w.adminTok, w.userID)
+	if c := api(t, w, "GET", "/api/auth/me", fresh, ""); c != 200 {
+		t.Errorf("flag on: fresh impersonation of an admin => %d", c)
 	}
 }
 
@@ -346,7 +350,7 @@ func TestLifecycleD2DeletedAccount401(t *testing.T) {
 	}
 }
 
-func TestLifecycleD2DemotedAdminImmediately403(t *testing.T) {
+func TestLifecycleD2DemotedAdminSessionRevoked(t *testing.T) {
 	w := newReviewWorld(t)
 	w.secondAdmin(t)
 	if c := api(t, w, "GET", "/api/auth/admin/users", w.adminTok, ""); c != 200 {
@@ -354,25 +358,26 @@ func TestLifecycleD2DemotedAdminImmediately403(t *testing.T) {
 	}
 	ctx := context.Background()
 	_ = w.svc.SetRoles(ctx, w.adminID, nil)
-	if c := api(t, w, "GET", "/api/auth/admin/users", w.adminTok, ""); c != 403 {
-		t.Errorf("demoted admin on admin API => %d, want 403", c)
+	if c := api(t, w, "GET", "/api/auth/admin/users", w.adminTok, ""); c != 401 {
+		t.Errorf("demoted admin on admin API => %d, want 401", c)
 	}
 	// claims-only guards must see the database's roles and permissions
-	if code := serveGuard(w.svc.RequireRole("admin"), w.adminTok); code != 403 {
-		t.Errorf("demoted admin on RequireRole route => %d, want 403", code)
+	if code := serveGuard(w.svc.RequireRole("admin"), w.adminTok); code != 401 {
+		t.Errorf("demoted admin on RequireRole route => %d, want 401", code)
 	}
 	_ = w.svc.SetRoles(ctx, w.adminID, []string{"admin"})
-	if code := serveGuard(w.svc.RequireRole("admin"), w.adminTok); code != 200 {
+	fresh := tokFor(t, w.svc, "root@example.com")
+	if code := serveGuard(w.svc.RequireRole("admin"), fresh); code != 200 {
 		t.Errorf("re-promoted admin on RequireRole route => %d, want 200", code)
 	}
-	if code := serveGuard(w.svc.RequirePermission("x"), w.adminTok); code != 403 {
+	if code := serveGuard(w.svc.RequirePermission("x"), fresh); code != 403 {
 		t.Errorf("RequirePermission without the permission => %d", code)
 	}
 	db, _ := w.svc.k.SQL(ctx)
 	if _, err := db.Exec("UPDATE users SET permissions = 'x' WHERE id = "+w.svc.ph(1), w.adminID); err != nil {
 		t.Fatal(err)
 	}
-	if code := serveGuard(w.svc.RequirePermission("x"), w.adminTok); code != 200 {
+	if code := serveGuard(w.svc.RequirePermission("x"), fresh); code != 200 {
 		t.Errorf("RequirePermission after grant => %d (permissions must be DB-authoritative)", code)
 	}
 }
@@ -397,16 +402,19 @@ func TestLifecycleD2ActiveUserKeepsWorking(t *testing.T) {
 	}
 }
 
-// Intended: a bearer snapshot is not authority. The existing session of a
-// promoted user carries the admin role the moment the database says so.
-func TestLifecycleD2PromotedUserGainsAuthorityAsDBSays(t *testing.T) {
+// A promotion invalidates the old session. A fresh login receives the new role.
+func TestLifecycleD2PromotedUserMustSignInAgain(t *testing.T) {
 	w := newReviewWorld(t)
 	if c := api(t, w, "GET", "/api/auth/admin/users", w.userTok, ""); c != 403 {
 		t.Fatalf("ordinary user on admin API => %d", c)
 	}
 	_ = w.svc.SetRoles(context.Background(), w.userID, []string{"admin"})
-	if c := api(t, w, "GET", "/api/auth/admin/users", w.userTok, ""); c != 200 {
-		t.Errorf("promoted user's existing session => %d, want 200", c)
+	if c := api(t, w, "GET", "/api/auth/admin/users", w.userTok, ""); c != 401 {
+		t.Errorf("promoted user's existing session => %d, want 401", c)
+	}
+	fresh := tokFor(t, w.svc, "bob@example.com")
+	if c := api(t, w, "GET", "/api/auth/admin/users", fresh, ""); c != 200 {
+		t.Errorf("fresh promoted session => %d, want 200", c)
 	}
 }
 

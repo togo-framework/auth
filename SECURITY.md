@@ -98,3 +98,15 @@ enterprise baseline and scanned on every push (`govulncheck` + `gosec`).
 
 ## Reporting
 Report vulnerabilities privately via a GitHub security advisory on this repo.
+
+### Per-account session revocation
+
+For the base auth driver, the signed session carries `session_epoch`, checked against
+the account's current epoch on every authenticated request. Pre-upgrade tokens are
+treated as epoch zero, so the first revocation also invalidates them. Password
+changes/resets and role changes advance the epoch in the same transaction. The
+CSRF-protected admin action `POST /api/auth/admin/users/{id}/sign-out-everywhere`
+advances it for that user only, under the existing administrator target policy.
+Applications with their own active flag should call `SetSessionDisabled` in the
+same transaction as the flag update. Personal access tokens and external identity
+provider sessions retain their own lifecycle.

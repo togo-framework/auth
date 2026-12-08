@@ -114,7 +114,8 @@ type Identity struct {
 	Impersonator string `json:"impersonator,omitempty"`
 	// TokenID is the token's jti. It is set only on impersonation tokens, which
 	// are revocable.
-	TokenID string `json:"-"`
+	TokenID        string `json:"-"`
+	sessionVersion *int64
 }
 
 // Can reports whether the identity has a permission.
@@ -173,6 +174,9 @@ func New(k *togo.Kernel) (*Service, error) {
 		def:    "api",
 	}
 	if err := s.ensureSchema(context.Background()); err != nil {
+		return nil, err
+	}
+	if err := s.ensureSessionEpochSchema(context.Background()); err != nil {
 		return nil, err
 	}
 	if err := s.ensureMFASchema(context.Background()); err != nil {
@@ -259,6 +263,17 @@ func (s *Service) signToken(id Identity, ttl time.Duration) (string, error) {
 		"nbf":   now.Unix(),
 		"exp":   now.Add(ttl).Unix(),
 	}
+	if s.driver() == "base" && s.k != nil {
+		version := id.sessionVersion
+		if version == nil {
+			current, err := s.sessionEpoch(context.Background(), id.ID)
+			if err != nil {
+				return "", err
+			}
+			version = &current
+		}
+		claims["session_epoch"] = *version
+	}
 	if id.Impersonator != "" {
 		claims["act"] = map[string]string{"sub": id.Impersonator}
 		claims["jti"] = genID()
@@ -302,6 +317,19 @@ func (s *Service) VerifyContext(ctx context.Context, token string) (*Identity, e
 			return nil, err
 		}
 	}
+	if s.driver() == "base" && s.k != nil {
+		current, err := s.sessionEpoch(ctx, id.ID)
+		if err != nil {
+			return nil, err
+		}
+		var tokenEpoch int64
+		if id.sessionVersion != nil {
+			tokenEpoch = *id.sessionVersion
+		}
+		if tokenEpoch != current {
+			return nil, ErrInvalidCredentials
+		}
+	}
 	if err := s.revalidate(ctx, id, false); err != nil {
 		return nil, err
 	}
@@ -309,9 +337,7 @@ func (s *Service) VerifyContext(ctx context.Context, token string) (*Identity, e
 }
 
 // revalidate is the single place where "is this account still allowed to hold
-// a session" is decided. Today the account existing is the whole test (there
-// is no disabled state); a future disabled flag or security-version check
-// belongs here and nowhere else. keepGrants is for personal access tokens,
+// a session" is decided. JWT session epochs are checked in VerifyContext before identity revalidation. keepGrants is for personal access tokens,
 // whose abilities are their own scope and never come from the account.
 // It applies to the base driver only: with an external driver (supabase) the
 // provider owns identity and the users table is not authoritative.
@@ -359,6 +385,14 @@ func (s *Service) verify(token string) (*Identity, error) {
 		Roles:       splitCSV(str(claims["roles"])),
 		Permissions: splitCSV(str(claims["perms"])),
 		Guard:       str(claims["guard"]),
+	}
+	if raw, exists := claims["session_epoch"]; exists {
+		n, ok := raw.(float64)
+		if !ok || n < 0 || n >= 1<<53 || float64(int64(n)) != n {
+			return nil, ErrInvalidCredentials
+		}
+		version := int64(n)
+		id.sessionVersion = &version
 	}
 	if act, ok := claims["act"].(map[string]any); ok {
 		id.Impersonator = str(act["sub"])

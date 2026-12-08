@@ -42,10 +42,22 @@ func (d *dbAuthenticator) Attempt(ctx context.Context, email, password string) (
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password)) // constant-time
 		return nil, ErrInvalidCredentials
 	}
-	if !checkPassword(u.PasswordHash, password) {
+	version, err := d.s.sessionEpoch(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	// The password snapshot must still be current after reading the epoch.
+	// An update after this check bumps the epoch and invalidates the token.
+	current, err := d.s.userByID(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil || current.PasswordHash != u.PasswordHash || !checkPassword(u.PasswordHash, password) {
 		return nil, ErrInvalidCredentials
 	}
-	return u.identity("api"), nil
+	id := current.identity("api")
+	id.sessionVersion = &version
+	return id, nil
 }
 
 func (d *dbAuthenticator) ByID(ctx context.Context, id string) (*Identity, error) {

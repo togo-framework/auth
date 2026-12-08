@@ -131,7 +131,11 @@ func (s *Service) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "registration failed"})
 		return
 	}
-	token, _ := s.IssueToken(*u.identity(s.def))
+	token, err := s.IssueToken(*u.identity(s.def))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not issue session"})
+		return
+	}
 	s.startSession(w, ctx, token)
 	s.fire(ctx, EventRegistered, u)
 	writeJSON(w, http.StatusCreated, map[string]any{"token": token, "user": u})
@@ -173,7 +177,7 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// A user with 2FA gets a challenge, not a session. Before v0.9.0 the
 	// session was issued here regardless, so enabled 2FA was never enforced.
 	if s.SecondFactorRequired(ctx, id.ID) {
-		challenge, err := s.IssueLoginChallenge(id.ID)
+		challenge, err := s.issueLoginChallenge(id.ID, id.sessionVersion)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "login failed"})
 			return
@@ -182,7 +186,11 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"mfa_required": true, "challenge": challenge})
 		return
 	}
-	token, _ := s.IssueToken(*id)
+	token, err := s.IssueToken(*id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not issue session"})
+		return
+	}
 	s.startSession(w, ctx, token)
 	s.fire(ctx, EventLogin, id)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": id})
@@ -213,8 +221,8 @@ func (s *Service) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "current password incorrect"})
 		return
 	}
-	hash, _ := hashPassword(body.New)
-	if err := s.users().Where("id", "=", id.ID).Update(ctx, map[string]any{"password_hash": hash}); err != nil {
+	hash, err := hashPassword(body.New)
+	if err != nil || s.changePassword(ctx, id.ID, u.PasswordHash, hash) != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "update failed"})
 		return
 	}

@@ -62,6 +62,9 @@ func (s *Service) SetRoles(ctx context.Context, userID string, roles []string) e
 	if err := s.bumpPrivEpoch(ctx, tx, userID); err != nil {
 		return err
 	}
+	if err := s.BumpSessionEpoch(ctx, tx, userID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -112,12 +115,23 @@ func (s *Service) setPasswordBy(ctx context.Context, userID, password, actorID s
 		return err
 	}
 	//#nosec G202,G701 -- dialect placeholders only; values parameterized
-	res, err := db.ExecContext(ctx, `UPDATE users SET password_hash = `+s.ph(1)+` WHERE id = `+s.ph(2), hash, userID)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = `+s.ph(1)+` WHERE id = `+s.ph(2), hash, userID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrUserNotFound
+	}
+	if err := s.BumpSessionEpoch(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	payload := map[string]string{"user_id": userID, "by": "admin"}
 	if actorID != "" {
