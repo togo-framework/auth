@@ -5,7 +5,31 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
+
+func TestLegacySessionWorksUntilRevoked(t *testing.T) {
+	w := newReviewWorld(t)
+	legacy, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": w.userID, "iss": "togo", "guard": "api",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	}).SignedString(w.svc.secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.svc.Verify(legacy); err != nil {
+		t.Fatalf("legacy session before any epoch change: %v", err)
+	}
+	path := "/api/auth/admin/users/" + w.userID + "/sign-out-everywhere"
+	if code, _ := apiBody(t, w, http.MethodPost, path, w.adminTok, "{}"); code != http.StatusOK {
+		t.Fatalf("sign out: %d", code)
+	}
+	if _, err := w.svc.Verify(legacy); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("legacy session after revocation: %v", err)
+	}
+}
 
 func TestSessionEpochAdminSignOutIsScoped(t *testing.T) {
 	w := newReviewWorld(t)
