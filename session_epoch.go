@@ -53,10 +53,14 @@ func (s *Service) BumpSessionEpoch(ctx context.Context, tx *sql.Tx, userID strin
 // SetSessionDisabled changes whether an account may hold an authenticated
 // session and invalidates earlier sessions on either state transition.
 func (s *Service) SetSessionDisabled(ctx context.Context, tx *sql.Tx, userID string, disabled bool) error {
-	//#nosec G202 -- only the dialect placeholders are interpolated.
-	_, err := tx.ExecContext(ctx, "INSERT INTO auth_session_epochs (user_id, epoch, disabled) VALUES ("+s.ph(1)+", 1, "+s.ph(2)+") "+
+	epoch := int64(0)
+	if disabled {
+		epoch = 1
+	}
+	//#nosec G202 -- only dialect placeholders are interpolated.
+	_, err := tx.ExecContext(ctx, "INSERT INTO auth_session_epochs (user_id, epoch, disabled) VALUES ("+s.ph(1)+", "+s.ph(2)+", "+s.ph(3)+") "+
 		"ON CONFLICT (user_id) DO UPDATE SET epoch = auth_session_epochs.epoch + 1, disabled = excluded.disabled "+
-		"WHERE auth_session_epochs.disabled <> excluded.disabled", userID, disabled)
+		"WHERE auth_session_epochs.disabled <> excluded.disabled", userID, epoch, disabled)
 	return err
 }
 
