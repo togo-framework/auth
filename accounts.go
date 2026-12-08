@@ -34,12 +34,6 @@ var ErrUserNotFound = errors.New("user not found")
 // roles, so this is how an app grants them (an admin screen, a seeder, or a
 // bootstrap step).
 func (s *Service) SetRoles(ctx context.Context, userID string, roles []string) error {
-	clean := make([]string, 0, len(roles))
-	for _, r := range roles {
-		if r = strings.TrimSpace(r); r != "" && !strings.Contains(r, ",") {
-			clean = append(clean, r)
-		}
-	}
 	db, err := s.k.SQL(ctx)
 	if err != nil {
 		return err
@@ -51,6 +45,20 @@ func (s *Service) SetRoles(ctx context.Context, userID string, roles []string) e
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := s.SetRolesTx(ctx, tx, userID, roles); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetRolesTx updates roles and revokes sessions in the caller's transaction.
+func (s *Service) SetRolesTx(ctx context.Context, tx *sql.Tx, userID string, roles []string) error {
+	clean := make([]string, 0, len(roles))
+	for _, r := range roles {
+		if r = strings.TrimSpace(r); r != "" && !strings.Contains(r, ",") {
+			clean = append(clean, r)
+		}
+	}
 	//#nosec G202,G701 -- dialect placeholders only; values parameterized
 	res, err := tx.ExecContext(ctx, `UPDATE users SET roles = `+s.ph(1)+` WHERE id = `+s.ph(2), strings.Join(clean, ","), userID)
 	if err != nil {
@@ -62,10 +70,7 @@ func (s *Service) SetRoles(ctx context.Context, userID string, roles []string) e
 	if err := s.bumpPrivEpoch(ctx, tx, userID); err != nil {
 		return err
 	}
-	if err := s.BumpSessionEpoch(ctx, tx, userID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.BumpSessionEpoch(ctx, tx, userID)
 }
 
 // CreateUser adds an account with a password and roles, for seeders and
