@@ -126,6 +126,7 @@ func (s *Service) setPasswordBy(ctx context.Context, userID, password, actorID s
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	//#nosec G202 -- only dialect placeholders are concatenated; values are bound.
 	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = `+s.ph(1)+` WHERE id = `+s.ph(2), hash, userID)
 	if err != nil {
 		return err
