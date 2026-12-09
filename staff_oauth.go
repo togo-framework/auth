@@ -193,12 +193,12 @@ func (o *staffOAuth) login(p *oauthProvider) http.HandlerFunc {
 }
 
 func (o *staffOAuth) finishLogin(w http.ResponseWriter, r *http.Request, provider string, claims *idClaims, digest, nonce string) {
-	id, err := o.resolve(r.Context(), provider, claims, digest, nonce)
+	id, mfa, err := o.resolve(r.Context(), provider, claims, digest, nonce)
 	if err != nil {
 		staffOAuthRefuse(w)
 		return
 	}
-	if o.service.SecondFactorRequired(r.Context(), id.ID) {
+	if mfa || o.service.SecondFactorRequired(r.Context(), id.ID) {
 		challenge, err := o.service.issueLoginChallenge(id.ID, id.sessionVersion)
 		if err != nil {
 			staffOAuthRefuse(w)
@@ -229,12 +229,13 @@ func staffOAuthCanLink(provider string, c *idClaims) bool {
 	return ok && (domain == "gmail.com" || (c.HostedDomain != "" && strings.EqualFold(domain, c.HostedDomain)))
 }
 
-func (o *staffOAuth) resolve(ctx context.Context, provider string, c *idClaims, digest, nonce string) (*Identity, error) {
+func (o *staffOAuth) resolve(ctx context.Context, provider string, c *idClaims, digest, nonce string) (*Identity, bool, error) {
 	if !time.Now().Before(c.Expires) {
-		return nil, ErrInvalidCredentials
+		return nil, false, ErrInvalidCredentials
 	}
 	s := o.service
 	var identity *Identity
+	var totp string
 	err := o.transaction(ctx, func(tx *sql.Tx) error {
 		if provider == "APPLE" {
 			//#nosec G202 -- only dialect placeholders are interpolated.
@@ -283,6 +284,11 @@ func (o *staffOAuth) resolve(ctx context.Context, provider string, c *idClaims, 
 		if disabled || (err != nil && !errors.Is(err, sql.ErrNoRows)) {
 			return ErrInvalidCredentials
 		}
+		//#nosec G202 -- only dialect placeholders are interpolated.
+		err = tx.QueryRowContext(ctx, "SELECT enabled FROM auth_totp WHERE subject = "+s.ph(1), userID).Scan(&totp)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return ErrInvalidCredentials
+		}
 		if first {
 			//#nosec G202 -- only dialect placeholders are interpolated.
 			if _, err := tx.ExecContext(ctx, "INSERT INTO auth_staff_oauth_links (scope, provider, subject, user_id) VALUES ("+
@@ -294,7 +300,7 @@ func (o *staffOAuth) resolve(ctx context.Context, provider string, c *idClaims, 
 		identity.sessionVersion = &version
 		return nil
 	})
-	return identity, err
+	return identity, totp == "true", err
 }
 
 func (o *staffOAuth) transaction(ctx context.Context, apply func(*sql.Tx) error) error {

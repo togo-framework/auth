@@ -189,6 +189,9 @@ func TestStaffOAuthDisabledMountDoesNotCreateOAuthTables(t *testing.T) {
 	if status := c.do(http.MethodGet, "/api/auth/providers", nil, &out); status != 200 || out.Google || out.Apple {
 		t.Fatalf("disabled providers: %d %+v", status, out)
 	}
+	if _, err := s.sqlDB().Exec("SELECT 1 FROM auth_staff_oauth_links"); err == nil {
+		t.Fatal("disabled providers created the link table")
+	}
 	if status := c.do(http.MethodPost, "/api/auth/oauth/apple/nonce", map[string]string{}, nil); status != 401 {
 		t.Fatalf("disabled Apple = %d", status)
 	}
