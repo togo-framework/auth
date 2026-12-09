@@ -1,0 +1,10 @@
+# Staff Google and Apple sign-in
+
+`Service.MountStaffOAuth` is an opt-in adapter for applications with an existing user and staff profile table. Pass a stable scope for the application and a membership callback. The callback runs in the account transaction and must reject missing or inactive profiles. The mount only creates OAuth tables when a provider is configured. Other applications and password login stay unaffected.
+
+- Google accepts configured native audiences or the shared web audience with a configured staff native `azp`. A token must contain a single audience. First linkage requires a verified address backed by Gmail or a matching Google Workspace domain. Third-party Google account addresses cannot establish first linkage. [Google ID token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
+- Apple accepts the configured native bundle audience and a single-use server-issued nonce. A private relay address cannot establish first linkage. The public provider response can be used to hide unconfigured sign-in options.
+- The link is keyed by workspace scope, provider and stable provider subject. A competing subject cannot replace an existing link. Missing, inactive and disabled local accounts, invalid tokens and refused links all result in one generic auth error. The flow does not create local accounts or change roles.
+- Tokens are checked with the provider's fixed HTTPS JWKS endpoint, a pinned algorithm, signature, issuer, audience, freshness, expiry and nonce where required. The database records token digests and nonce digests for replay protection across workers. The session uses the normal auth epoch and MFA handling.
+
+Routes: `GET /api/auth/providers`, `POST /api/auth/oauth/google` with `{idToken}`, `POST /api/auth/oauth/apple/nonce` and `POST /api/auth/oauth/apple` with `{idToken, nonce}`. A successful login returns the same cookie and JSON shape as password login. The standard `/api/auth/2fa/challenge` handles MFA. Provider tokens should never be logged.
