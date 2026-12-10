@@ -129,6 +129,8 @@ func (o *staffOAuth) providers(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"google": o.google.Configured(), "apple": o.apple.Configured(),
 		"googleClientId": o.config.GoogleClientID,
+		// googleWeb: the browser button may be shown (GoogleWebLogin is on and the web client is configured); google alone may mean native presenters only
+		"googleWeb": o.config.GoogleWebLogin && o.google.Configured(),
 	})
 }
 

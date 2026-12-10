@@ -214,9 +214,13 @@ func TestStaffOAuthWebTokenNeedsTheOptIn(t *testing.T) {
 		if status := c.do(http.MethodPost, "/api/auth/oauth/google", map[string]string{"idToken": web(t, key, "web@gmail.com")}, &got); status != 401 || got["error"] != "social_login_refused" {
 			t.Fatalf("web token without opt-in = %d %v", status, got)
 		}
+		var native struct{ Google, GoogleWeb bool }
+		if status := c.do(http.MethodGet, "/api/auth/providers", nil, &native); status != 200 || !native.Google || native.GoogleWeb {
+			t.Fatalf("native-only providers must not offer the web button: %d %+v", status, native)
+		}
 		c2, _, o2, _ := staffOAuthFixtureWith(t, StaffOAuthConfig{})
-		var p struct{ Google bool }
-		if status := c2.do(http.MethodGet, "/api/auth/providers", nil, &p); status != 200 || p.Google || o2.google.Configured() {
+		var p struct{ Google, GoogleWeb bool }
+		if status := c2.do(http.MethodGet, "/api/auth/providers", nil, &p); status != 200 || p.Google || p.GoogleWeb || o2.google.Configured() {
 			t.Fatalf("a web client with neither natives nor opt-in must stay unconfigured: %d %+v", status, p)
 		}
 	})
@@ -225,10 +229,10 @@ func TestStaffOAuthWebTokenNeedsTheOptIn(t *testing.T) {
 		seedStaffOAuth(t, s, c, "web@gmail.com", true)
 		seedStaffOAuth(t, s, c, "off@gmail.com", false)
 		var p struct {
-			Google         bool
-			GoogleClientID string `json:"googleClientId"`
+			Google, GoogleWeb bool
+			GoogleClientID    string `json:"googleClientId"`
 		}
-		if status := c.do(http.MethodGet, "/api/auth/providers", nil, &p); status != 200 || !p.Google || p.GoogleClientID != "staff-web" {
+		if status := c.do(http.MethodGet, "/api/auth/providers", nil, &p); status != 200 || !p.Google || !p.GoogleWeb || p.GoogleClientID != "staff-web" {
 			t.Fatalf("providers = %d %+v", status, p)
 		}
 		for label, token := range map[string]string{
