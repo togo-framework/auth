@@ -20,7 +20,12 @@ type StaffOAuthConfig struct {
 	Scope                 string
 	GoogleClientID        string
 	GoogleNativeClientIDs []string
-	AppleAudience         string
+	// GoogleWebLogin also accepts the ID token that the browser gets from Google Identity Services for GoogleClientID
+	// (audience and authorized party are both that web client). Off by default: without it only native presenters
+	// (GoogleNativeClientIDs) are accepted, as before. Everything else is unchanged: verified e-mail, an existing
+	// account, the application's Allowed check and the second factor.
+	GoogleWebLogin bool
+	AppleAudience  string
 	// Allowed checks the application's current staff membership in the same
 	// transaction as the account link. It must refuse missing/inactive profiles.
 	Allowed func(context.Context, *sql.Tx, string) (bool, error)
@@ -59,14 +64,14 @@ func (s *Service) newStaffOAuth(cfg StaffOAuthConfig) (*staffOAuth, error) {
 		}
 	}
 	o.google.Audiences = func() []string {
-		if cfg.GoogleClientID == "" || len(natives) == 0 {
+		if cfg.GoogleClientID == "" || (len(natives) == 0 && !cfg.GoogleWebLogin) {
 			return nil
 		}
 		return append([]string{cfg.GoogleClientID}, natives...)
 	}
 	o.google.presentation = func(aud, azp string) bool {
 		if aud == cfg.GoogleClientID {
-			return oaContains(natives, azp)
+			return oaContains(natives, azp) || (cfg.GoogleWebLogin && azp == cfg.GoogleClientID)
 		}
 		return azp == "" || oaContains(natives, azp)
 	}
@@ -124,6 +129,8 @@ func (o *staffOAuth) providers(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"google": o.google.Configured(), "apple": o.apple.Configured(),
 		"googleClientId": o.config.GoogleClientID,
+		// googleWeb: the browser button may be shown (GoogleWebLogin is on and the web client is configured); google alone may mean native presenters only
+		"googleWeb": o.config.GoogleWebLogin && o.google.Configured(),
 	})
 }
 
