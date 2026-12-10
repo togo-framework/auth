@@ -25,7 +25,7 @@ type StaffOAuthConfig struct {
 	// (GoogleNativeClientIDs) are accepted, as before. Everything else is unchanged: verified e-mail, an existing
 	// account, the application's Allowed check and the second factor.
 	GoogleWebLogin bool
-	AppleAudience         string
+	AppleAudience  string
 	// Allowed checks the application's current staff membership in the same
 	// transaction as the account link. It must refuse missing/inactive profiles.
 	Allowed func(context.Context, *sql.Tx, string) (bool, error)
