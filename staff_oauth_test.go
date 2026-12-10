@@ -15,6 +15,11 @@ import (
 )
 
 func staffOAuthFixture(t *testing.T) (*client, *Service, *staffOAuth, *rsa.PrivateKey) {
+	return staffOAuthFixtureWith(t, StaffOAuthConfig{GoogleNativeClientIDs: []string{"staff-ios", "staff-android"}})
+}
+
+// staffOAuthFixtureWith takes the Google part of the config (natives, GoogleWebLogin); scope, client id, Apple and the membership check are the fixture's.
+func staffOAuthFixtureWith(t *testing.T, g StaffOAuthConfig) (*client, *Service, *staffOAuth, *rsa.PrivateKey) {
 	t.Helper()
 	srv, s, _ := bootReview(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -22,7 +27,7 @@ func staffOAuthFixture(t *testing.T) (*client, *Service, *staffOAuth, *rsa.Priva
 		t.Fatal(err)
 	}
 	o, err := s.newStaffOAuth(StaffOAuthConfig{
-		Scope: "fixture", GoogleClientID: "staff-web", GoogleNativeClientIDs: []string{"staff-ios", "staff-android"},
+		Scope: "fixture", GoogleClientID: "staff-web", GoogleNativeClientIDs: g.GoogleNativeClientIDs, GoogleWebLogin: g.GoogleWebLogin,
 		AppleAudience: "staff-bundle",
 		Allowed: func(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 			var active bool
@@ -195,4 +200,67 @@ func TestStaffOAuthDisabledMountDoesNotCreateOAuthTables(t *testing.T) {
 	if status := c.do(http.MethodPost, "/api/auth/oauth/apple/nonce", map[string]string{}, nil); status != 401 {
 		t.Fatalf("disabled Apple = %d", status)
 	}
+}
+
+// The browser's Google Identity Services token (audience and authorized party are the web client) is refused unless the application opts in with GoogleWebLogin.
+func TestStaffOAuthWebTokenNeedsTheOptIn(t *testing.T) {
+	web := func(t *testing.T, key *rsa.PrivateKey, email string) string {
+		return signStaffOAuth(t, key, "https://accounts.google.com", "staff-web", "web-"+email, email, jwt.MapClaims{"azp": "staff-web"})
+	}
+	t.Run("off: refused, and a web-only config is not even configured", func(t *testing.T) {
+		c, s, _, key := staffOAuthFixture(t)
+		seedStaffOAuth(t, s, c, "web@gmail.com", true)
+		var got map[string]any
+		if status := c.do(http.MethodPost, "/api/auth/oauth/google", map[string]string{"idToken": web(t, key, "web@gmail.com")}, &got); status != 401 || got["error"] != "social_login_refused" {
+			t.Fatalf("web token without opt-in = %d %v", status, got)
+		}
+		c2, _, o2, _ := staffOAuthFixtureWith(t, StaffOAuthConfig{})
+		var p struct{ Google bool }
+		if status := c2.do(http.MethodGet, "/api/auth/providers", nil, &p); status != 200 || p.Google || o2.google.Configured() {
+			t.Fatalf("a web client with neither natives nor opt-in must stay unconfigured: %d %+v", status, p)
+		}
+	})
+	t.Run("on: only an existing active staff account with a verified e-mail gets in", func(t *testing.T) {
+		c, s, _, key := staffOAuthFixtureWith(t, StaffOAuthConfig{GoogleWebLogin: true})
+		seedStaffOAuth(t, s, c, "web@gmail.com", true)
+		seedStaffOAuth(t, s, c, "off@gmail.com", false)
+		var p struct {
+			Google         bool
+			GoogleClientID string `json:"googleClientId"`
+		}
+		if status := c.do(http.MethodGet, "/api/auth/providers", nil, &p); status != 200 || !p.Google || p.GoogleClientID != "staff-web" {
+			t.Fatalf("providers = %d %+v", status, p)
+		}
+		for label, token := range map[string]string{
+			"unknown e-mail":                web(t, key, "stranger@gmail.com"),
+			"inactive staff":                web(t, key, "off@gmail.com"),
+			"unverified e-mail":             signStaffOAuth(t, key, "https://accounts.google.com", "staff-web", "u", "web@gmail.com", jwt.MapClaims{"azp": "staff-web", "email_verified": false}),
+			"another web client":            signStaffOAuth(t, key, "https://accounts.google.com", "customer-web", "c", "web@gmail.com", jwt.MapClaims{"azp": "customer-web"}),
+			"web audience, other presenter": signStaffOAuth(t, key, "https://accounts.google.com", "staff-web", "p", "web@gmail.com", jwt.MapClaims{"azp": "customer-web"}),
+		} {
+			var got map[string]any
+			if status := c.do(http.MethodPost, "/api/auth/oauth/google", map[string]string{"idToken": token}, &got); status != 401 || got["error"] != "social_login_refused" {
+				t.Errorf("%s: %d %v", label, status, got)
+			}
+		}
+		if found, err := s.FindByEmail(context.Background(), "stranger@gmail.com"); err != nil || found != nil {
+			t.Fatal("a web login created an account")
+		}
+		var session map[string]string
+		if status := c.do(http.MethodPost, "/api/auth/oauth/google", map[string]string{"idToken": web(t, key, "web@gmail.com")}, &session); status != 200 || session["token"] == "" {
+			t.Fatalf("existing staff web login = %d %v", status, session)
+		}
+	})
+	t.Run("on: the second factor is still required", func(t *testing.T) {
+		c, s, _, key := staffOAuthFixtureWith(t, StaffOAuthConfig{GoogleWebLogin: true})
+		id := seedStaffOAuth(t, s, c, "mfaweb@gmail.com", true)
+		if _, err := s.sqlDB().Exec("INSERT INTO auth_totp (subject, secret, enabled) VALUES ("+s.ph(1)+","+s.ph(2)+","+s.ph(3)+")", id, "unused", "true"); err != nil {
+			t.Fatal(err)
+		}
+		var challenge map[string]json.RawMessage
+		if status := c.do(http.MethodPost, "/api/auth/oauth/google", map[string]string{"idToken": web(t, key, "mfaweb@gmail.com")}, &challenge); status != 200 ||
+			string(challenge["mfa_required"]) != "true" || len(challenge["challenge"]) == 0 || challenge["token"] != nil {
+			t.Fatalf("MFA status %d %v", status, challenge)
+		}
+	})
 }
